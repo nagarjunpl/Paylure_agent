@@ -1,4 +1,3 @@
-
 import os
 import tools as T
 
@@ -25,35 +24,44 @@ Steps: 1) call get_failure_summary. 2) For the top 4 groups call get_recovery_ac
 Finish with a short report: top causes (with % and rupee loss), action per cause, estimated recoverable revenue
 (lost_amount x recovery_chance), and any item that needs HUMAN approval (amount > 5 lakh). Use plain simple English."""
 
-def pick_model(client) -> str:
-    """Use GEMINI_MODEL if set, else the newest usable 'flash' model on this key."""
+def candidate_models(client) -> list:
+    """Ordered list of models to try: stable 'flash' first, preview/experimental last."""
     if os.environ.get("GEMINI_MODEL"):
-        return os.environ["GEMINI_MODEL"]
-    bad = ("image", "tts", "live", "audio", "embed", "lite", "robotics", "computer")
-    names = []
+        return [os.environ["GEMINI_MODEL"]]
+    bad = ("image", "tts", "live", "audio", "embed", "robotics", "computer", "omni")
+    stable, risky = [], []
     for m in client.models.list():
         n = m.name.replace("models/", "")
         actions = getattr(m, "supported_actions", None) or ["generateContent"]
-        if "flash" in n and not any(b in n for b in bad) and "generateContent" in actions:
-            names.append(n)
+        if "flash" not in n or any(x in n for x in bad) or "generateContent" not in actions:
+            continue
+        (risky if any(x in n for x in ("preview", "exp", "lite")) else stable).append(n)
+    names = sorted(stable, reverse=True) + sorted(risky, reverse=True)
     if not names:
         raise RuntimeError("No flash model available for this key")
-    return sorted(names)[-1]
+    return names[:5]
 
 def run_online(api_key: str) -> tuple:
     from google import genai
     from google.genai import types
     client = genai.Client(api_key=api_key)
-    model = pick_model(client)
-    resp = client.models.generate_content(
-        model=model,
-        contents="Analyze today's failed payments and produce the recovery plan.",
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM,
-            tools=[get_failure_summary, get_recovery_action, send_recovery_message],
-        ),
-    )
-    return resp.text, model
+    errors = []
+    for model in candidate_models(client):  # if one model has no quota, try the next
+        try:
+            resp = client.models.generate_content(
+                model=model,
+                contents="Analyze today's failed payments and produce the recovery plan.",
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM,
+                    tools=[get_failure_summary, get_recovery_action, send_recovery_message],
+                ),
+            )
+            return resp.text, model
+        except Exception as e:
+            errors.append(f"{model}: {str(e)[:90]}")
+            if not any(k in str(e) for k in ("429", "404", "RESOURCE_EXHAUSTED", "NOT_FOUND", "503")):
+                raise
+    raise RuntimeError("All models failed -> " + " | ".join(errors))
 
 def run_offline() -> str:
     lines, total = ["(OFFLINE MODE: rule-based, no LLM)\n"], 0
@@ -66,22 +74,48 @@ def run_offline() -> str:
     lines.append(f"\nEstimated recoverable revenue (top 4): ₹{total:,.0f}")
     return "\n".join(lines)
 
+CACHE_FILE = "last_online_report.json"
+
+def save_cache(text: str, model: str):
+    import json, datetime
+    with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump({"text": text, "model": model,
+                   "saved_at": datetime.datetime.now().strftime("%d %b %Y, %H:%M")}, f)
+
+def load_cache():
+    import json
+    try:
+        with open(CACHE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+def fallback(reason: str) -> dict:
+    """If a saved real Gemini report exists, show it (clearly labelled). Otherwise use offline rules."""
+    c = load_cache()
+    if c:
+        return {"mode": "saved", "text": c["text"],
+                "note": f"Live call unavailable ({reason}). Showing the last REAL Gemini report, "
+                        f"saved {c['saved_at']} (model: {c['model']})."}
+    return {"mode": "offline", "note": reason, "text": run_offline()}
+
 def run_agent() -> dict:
     import time
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
-        return {"mode": "offline", "note": "GEMINI_API_KEY not set in this terminal", "text": run_offline()}
+        return fallback("GEMINI_API_KEY not set")
     last_err = ""
     for attempt in range(1, 4):  # retry up to 3 times: connection drops are often temporary
         try:
             text, model = run_online(key)
+            save_cache(text, model)
             return {"mode": "online", "note": f"Model: {model} (attempt {attempt})", "text": text}
         except Exception as e:
-            last_err = str(e)[:300]
-            if "404" in last_err or "API key" in last_err or "403" in last_err:
+            last_err = str(e)[:200]
+            if any(k in last_err for k in ("404", "429", "API key", "403", "All models failed")):
                 break  # retrying will not help for these
             time.sleep(2 * attempt)
-    return {"mode": "offline", "note": f"LLM call failed after retries: {last_err}", "text": run_offline()}
+    return fallback(last_err)
 
 if __name__ == "__main__":
     r = run_agent()
