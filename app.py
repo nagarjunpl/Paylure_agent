@@ -1,4 +1,4 @@
-"""Step 4: dashboard.  Run:  streamlit run app.py"""
+"""dashboard. Run: streamlit run app.py"""
 import pandas as pd
 import streamlit as st
 import tools as T
