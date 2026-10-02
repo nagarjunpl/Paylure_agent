@@ -1,4 +1,4 @@
-"""dashboard. Run: streamlit run app.py"""
+"""dashboard Run: streamlit run app.py"""
 import pandas as pd
 import streamlit as st
 import tools as T
@@ -58,5 +58,5 @@ if st.button("Run AI agent"):
         st.session_state.report = run_agent()
 r = st.session_state.get("report")
 if r:
-    (st.success if r["mode"] == "online" else st.warning)(f"{r['mode'].upper()} mode — {r['note']}")
+    {"online": st.success, "saved": st.info}.get(r["mode"], st.warning)(f"{r['mode'].upper()} — {r['note']}")
     st.markdown(r["text"])
