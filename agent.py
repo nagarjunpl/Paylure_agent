@@ -1,8 +1,4 @@
-"""Step 3: the AI agent. Gemini decides which tools to call.
-Run:  set GEMINI_API_KEY=your_key   (Windows)   |   export GEMINI_API_KEY=your_key  (Mac/Linux)
-      python agent.py
-Without a key it falls back to offline (rule-based) mode.
-"""
+
 import os
 import tools as T
 
